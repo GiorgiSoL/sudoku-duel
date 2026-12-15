@@ -212,6 +212,7 @@ function onConnected() {
 
 function onDisconnected() {
   s.connected = false;
+  if (hiddenAt !== null) droppedWhileHidden = true;
   setDot();
   switch (s.phase) {
     case 'lobby':
@@ -260,12 +261,15 @@ function forfeitWin() {
 }
 
 // ---------- Away detection ----------
-// A page hidden for the whole grace period, or whose timers stopped that long
-// (a phone that switched apps, a sleeping laptop), has abandoned the match:
-// the friend may already have won by forfeit, so this side records its own
-// loss. The host broadcasts it; a guest tells the host with 'forfeit'.
+// A page whose timers stopped for the whole grace period (a phone that
+// switched apps, a sleeping laptop), or that was hidden that long while its
+// link was lost, has abandoned the match: the friend may already have won by
+// forfeit, so this side records its own loss. The host broadcasts it; a guest
+// tells the host with 'forfeit'. A hidden page with a healthy link plays on:
+// the friend's grace timer only starts once it sees the link drop.
 
 let hiddenAt = document.hidden ? Date.now() : null;
+let droppedWhileHidden = false;
 let aliveAt = Date.now();
 
 function checkAway() {
@@ -273,7 +277,8 @@ function checkAway() {
   const frozen = t - aliveAt >= GRACE_MS;
   aliveAt = t;
   const hiddenLong = hiddenAt !== null && t - hiddenAt >= GRACE_MS;
-  if (!(frozen || hiddenLong) || !inMatch() || s.result) return false;
+  const linkLost = !s.connected || droppedWhileHidden;
+  if (!(frozen || (hiddenLong && linkLost)) || !inMatch() || s.result) return false;
   forfeitSelf();
   return true;
 }
@@ -286,6 +291,7 @@ function forfeitSelf() {
 function onVisibility() {
   if (document.hidden) {
     hiddenAt = Date.now();
+    droppedWhileHidden = false;
   } else {
     checkAway();
     hiddenAt = null;
@@ -412,7 +418,10 @@ function beginCountdown() {
     finishedMs: null, timedOut: false,
   });
   if (!isHost()) s.guestCorrect = 0;
-  if (hiddenAt !== null) hiddenAt = Date.now(); // time away counts from the start
+  if (hiddenAt !== null) { // time away counts from the start
+    hiddenAt = Date.now();
+    droppedWhileHidden = false;
+  }
   $('game-status').textContent = '';
   $('result-note').textContent = '';
   $('opp-diff').hidden = s.settings.mode !== 'different';
@@ -594,7 +603,11 @@ function bind() {
     updateSettings({ [field]: field === 'minutes' ? Number(value) : value });
   });
   $('settings').addEventListener('change', (e) => {
-    if (e.target.id === 'custom-minutes' && e.target.value !== '') updateSettings({ minutes: e.target.value });
+    if (e.target.id !== 'custom-minutes' || e.target.value === '') return;
+    updateSettings({ minutes: e.target.value });
+    // Clamped back to the current value, the lobby isn't rebuilt: show the real value.
+    const m = s.settings.minutes;
+    e.target.value = ui.PRESETS.includes(m) ? '' : String(m);
   });
 
   $('board').addEventListener('click', (e) => {
