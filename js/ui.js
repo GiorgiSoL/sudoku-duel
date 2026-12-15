@@ -141,6 +141,7 @@ export function renderLobby(el, settings, role) {
       rows.push(['Your difficulty', DIFF_LABEL[settings.guestDifficulty]]);
       rows.push(["Friend's difficulty", DIFF_LABEL[settings.hostDifficulty]]);
     }
+    rows.push(['Show mistakes', settings.showMistakes ? 'On' : 'Off']);
     el.innerHTML = `<dl class="summary">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
     return;
   }
@@ -159,6 +160,8 @@ export function renderLobby(el, settings, role) {
     html += field('lbl-hdiff', 'Your difficulty', seg('hostDifficulty', diffOptions, settings.hostDifficulty, 'lbl-hdiff'))
       + field('lbl-gdiff', "Friend's difficulty", seg('guestDifficulty', diffOptions, settings.guestDifficulty, 'lbl-gdiff'));
   }
+  html += field('lbl-mistakes', 'Show mistakes',
+    seg('showMistakes', [['on', 'On'], ['off', 'Off']], settings.showMistakes ? 'on' : 'off', 'lbl-mistakes'));
   el.innerHTML = html;
   if (focusKey) el.querySelector(`[data-key="${focusKey}"]`)?.focus();
 }

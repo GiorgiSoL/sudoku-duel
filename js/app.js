@@ -1,7 +1,7 @@
 // Match flow and state. The host is the authority: it makes the puzzles,
 // runs the deciding clock and decides the winner. Rendering lives in ui.js.
 import { makePuzzle } from './sudoku.js';
-import { findConflicts, countCorrect, filledMask, countFilled, isSolved } from './board.js';
+import { findConflicts, findMistakes, countCorrect, filledMask, countFilled, isSolved } from './board.js';
 import {
   makeCode, normalizeCode, DEFAULT_SETTINGS, sanitizeSettings, difficultyFor,
   decideFinish, decideTimeout,
@@ -488,7 +488,12 @@ function resync(remainingMs) {
 
 function renderGame() {
   if (!s.editor) return;
-  ui.renderBoard($('board'), s.editor, findConflicts(s.editor.board), s.puzzle.givens);
+  const { board } = s.editor;
+  const red = findConflicts(board);
+  if (s.settings.showMistakes) {
+    for (const i of findMistakes(board, s.puzzle.givens, s.puzzle.solution)) red.add(i);
+  }
+  ui.renderBoard($('board'), s.editor, red, s.puzzle.givens);
   $('notes').setAttribute('aria-pressed', String(s.editor.notesMode));
 }
 
@@ -600,7 +605,7 @@ function bind() {
     const b = e.target.closest('button[data-field]');
     if (!b) return;
     const { field, value } = b.dataset;
-    updateSettings({ [field]: field === 'minutes' ? Number(value) : value });
+    updateSettings({ [field]: field === 'minutes' ? Number(value) : field === 'showMistakes' ? value === 'on' : value });
   });
   $('settings').addEventListener('change', (e) => {
     if (e.target.id !== 'custom-minutes' || e.target.value === '') return;
