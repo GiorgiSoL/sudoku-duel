@@ -66,6 +66,8 @@ h2 { font-size: 24px; line-height: 1.1; font-weight: 700; }
 body[data-screen="home"] .band-inner { padding: 48px 16px 40px; }
 body[data-screen="home"] .wordmark { font-size: 44px; }
 body[data-screen="home"] .tagline { display: block; }
+/* On the game screen the content column is the board (plus side panel), so the header follows it */
+body[data-screen="game"] .band-inner { max-width: var(--board); padding-inline: 0; }
 @media (min-width: 720px) {
   .band-inner { padding: 16px 24px; }
   body[data-screen="home"] .band-inner { padding: 72px 24px 56px; }
@@ -199,6 +201,7 @@ input:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 .controls { grid-area: controls; display: flex; flex-direction: column; gap: 12px; }
 
 @media (min-width: 900px) {
+  body[data-screen="game"] .band-inner { max-width: calc(var(--board) + 340px); }
   .game {
     grid-template-columns: var(--board) 300px;
     grid-template-rows: auto 1fr;

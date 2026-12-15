@@ -62,7 +62,7 @@ export function renderBoard(el, editor, conflicts, givens) {
     if (i === selected) cls += ' selected';
     else if (selDigit && v === selDigit) cls += ' same';
     else if (near.has(i)) cls += ' peer';
-    if (conflicts.has(i)) cls += ' conflict';
+    if (conflicts.has(i) && !given) cls += ' conflict';
     if (cell.className !== cls) cell.className = cls;
 
     if (v) {
