@@ -14,7 +14,7 @@ export function friendlyError(err) {
 export function createLink({
   Peer, role, code,
   joinTimeoutMs = 10000, retryMs = 3000, retryWindowMs = 20000,
-  pingMs = 2000, deadMs = 6000,
+  pingMs = 2000, deadMs = 6000, reconnectDelayMs = 1500,
 }) {
   const handlers = {};
   const emit = (event, ...args) => {
@@ -33,6 +33,7 @@ export function createLink({
   let retryTimer = null;
   let retryStopTimer = null;
   let pingTimer = null;
+  let reconnectTimer = null;
   let lastHeard = 0; // Date.now() of the last data on the current conn
   const ended = new WeakSet(); // conns already reported as disconnected
 
@@ -121,16 +122,26 @@ export function createLink({
     }
   }
 
+  // PeerJS returns nothing from connect() while its signaling link is down.
+  function connectToHost() {
+    const c = peer.connect(remoteId, { reliable: true });
+    if (c) attach(c);
+  }
+
   function startRetry() {
     if (retrying) return;
     retrying = true;
     retryStopTimer = setTimeout(stopRetry, retryWindowMs);
     const tick = () => {
       if (!retrying || closed) return;
-      if (peer.disconnected && !peer.destroyed) peer.reconnect();
-      abandonPending();
-      attach(peer.connect(remoteId, { reliable: true }));
-      retryTimer = setTimeout(tick, retryMs);
+      retryTimer = setTimeout(tick, retryMs); // first, so a failed attempt can't end the loop
+      try {
+        if (peer.disconnected && !peer.destroyed) peer.reconnect();
+        abandonPending();
+        connectToHost();
+      } catch {
+        // try again on the next tick
+      }
     };
     retryTimer = setTimeout(tick, retryMs);
   }
@@ -140,17 +151,19 @@ export function createLink({
     if (closed) return;
     // PeerJS re-emits 'open' after peer.reconnect(); only the first one is a registration.
     if (registered) {
-      if (!isHost && !retrying && (!conn || !conn.open)) attach(peer.connect(remoteId, { reliable: true }));
+      if (!isHost && !retrying && (!conn || !conn.open)) connectToHost();
       return;
     }
     registered = true;
     if (isHost) {
       emit('open');
     } else {
-      attach(peer.connect(remoteId, { reliable: true }));
+      connectToHost();
+      // A code that doesn't exist fails fast with peer-unavailable, so running
+      // out of time means the host exists but the direct connection failed.
       joinTimer = setTimeout(() => {
         joinTimer = null;
-        if (!closed && !everConnected) emit('error', 'not-found');
+        if (!closed && !everConnected) emit('error', 'unreachable');
       }, joinTimeoutMs);
     }
   });
@@ -183,8 +196,14 @@ export function createLink({
     emit('error', friendlyError(err));
   });
 
+  // Signaling link lost: reconnect after a pause so an offline device doesn't spin.
   peer.on('disconnected', () => {
-    if (!closed && !peer.destroyed) peer.reconnect();
+    if (closed || peer.destroyed || reconnectTimer) return;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (closed || peer.destroyed || !peer.disconnected) return;
+      try { peer.reconnect(); } catch { /* the next 'disconnected' tries again */ }
+    }, reconnectDelayMs);
   });
 
   return {
@@ -199,6 +218,8 @@ export function createLink({
       clearTimeout(joinTimer);
       stopRetry();
       stopPing();
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
       peer.destroy();
     },
   };

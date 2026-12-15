@@ -54,7 +54,7 @@ test('PeerJS errors map to friendly codes', () => {
     'network', 'network', 'unsupported', 'network']);
 });
 
-test('guest join timeout emits not-found; success cancels it', () => {
+test('guest join timeout emits unreachable; success cancels it', () => {
   mock.timers.enable({ apis: ['setTimeout'] });
   try {
     const { FakePeer, instances } = makeFakePeer();
@@ -64,7 +64,7 @@ test('guest join timeout emits not-found; success cancels it', () => {
     assert.equal(instances[0].conns[0].remote, 'sudokuduel-kx7p');
     assert.deepEqual(instances[0].conns[0].opts, { reliable: true });
     mock.timers.tick(50);
-    assert.deepEqual(log, [['error', 'not-found']]);
+    assert.deepEqual(log, [['error', 'unreachable']]);
 
     const b = makeFakePeer();
     const l2 = createLink({ Peer: b.FakePeer, role: 'guest', code: 'KX7P', joinTimeoutMs: 50 });
@@ -143,7 +143,7 @@ test('guest retries every retryMs for retryWindowMs, swallows peer-unavailable, 
   } finally { mock.timers.reset(); }
 });
 
-test('signaling loss reconnects; close() destroys peer and cancels timers', () => {
+test('signaling loss reconnects after a backoff, never stacked; close() cancels it', () => {
   mock.timers.enable({ apis: ['setTimeout'] });
   try {
     const { FakePeer, instances } = makeFakePeer();
@@ -151,13 +151,50 @@ test('signaling loss reconnects; close() destroys peer and cancels timers', () =
     const p = instances[0];
     p.fire('open', 'rnd');
     p.conns[0].doOpen();
+    p.disconnected = true;
     p.fire('disconnected');
+    p.fire('disconnected');
+    assert.equal(p.reconnects, 0);
+    mock.timers.tick(1499);
+    assert.equal(p.reconnects, 0);
+    mock.timers.tick(1);
     assert.equal(p.reconnects, 1);
-    p.conns[0].close();
+    p.fire('disconnected'); // reconnect failed again: wait again
+    mock.timers.tick(1000);
     link.close();
     assert.equal(p.destroyed, true);
     mock.timers.tick(60000);
+    assert.equal(p.reconnects, 1);
     assert.equal(p.conns.length, 1);
+  } finally { mock.timers.reset(); }
+});
+
+test('retry loop survives connect returning nothing or throwing', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const { FakePeer, instances } = makeFakePeer();
+    const link = createLink({ Peer: FakePeer, role: 'guest', code: 'KX7P' });
+    const log = collect(link, 'connected', 'disconnected');
+    const p = instances[0];
+    p.fire('open', 'rnd');
+    p.conns[0].doOpen();
+    p.conns[0].close();
+    const real = p.connect.bind(p);
+    let calls = 0;
+    p.connect = (...a) => {
+      calls++;
+      if (calls === 1) return undefined;
+      if (calls === 2) throw new Error('boom');
+      return real(...a);
+    };
+    mock.timers.tick(3000); // undefined
+    mock.timers.tick(3000); // throws
+    mock.timers.tick(3000); // real conn
+    assert.equal(calls, 3);
+    assert.equal(p.conns.length, 2);
+    p.conns[1].doOpen();
+    assert.deepEqual(log.map((l) => l[0]), ['connected', 'disconnected', 'connected']);
+    link.close();
   } finally { mock.timers.reset(); }
 });
 
