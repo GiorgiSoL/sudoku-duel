@@ -51,6 +51,8 @@ test('parseMessage other types', () => {
   assert.ok(parseMessage({ type: 'hello', v: 1 }));
   assert.equal(parseMessage({ type: 'hello', v: 2 }), null);
   assert.ok(parseMessage({ type: 'rematch' }));
+  assert.deepEqual(parseMessage({ type: 'ping' }), { type: 'ping' });
+  assert.deepEqual(parseMessage('{"type":"ping"}'), { type: 'ping' });
   assert.ok(parseMessage({ type: 'finished', elapsedMs: 5 }));
   assert.equal(parseMessage({ type: 'finished', elapsedMs: -1 }), null);
   assert.equal(parseMessage({ type: 'finished', elapsedMs: Infinity }), null);

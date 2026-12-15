@@ -90,6 +90,7 @@ test('incoming data is parsed; garbage dropped; send writes JSON', () => {
   assert.deepEqual(log, [['connected'], ['message', { type: 'rematch' }]]);
   link.send({ type: 'hello', v: 1 });
   assert.deepEqual(conn.sent, ['{"type":"hello","v":1}']);
+  link.close();
 });
 
 test('host closes a second connection while one is open, accepts one after close', () => {
@@ -107,6 +108,7 @@ test('host closes a second connection while one is open, accepts one after close
   link.send({ type: 'hello', v: 1 });
   assert.equal(c.sent.length, 1);
   assert.equal(a.sent.length, 0);
+  link.close();
 });
 
 test('guest retries every retryMs for retryWindowMs, swallows peer-unavailable, then stops', () => {
@@ -179,6 +181,8 @@ test('repeated peer open (after reconnect) does not disturb a live connection', 
   h.instances[0].fire('open', 'x');
   h.instances[0].fire('open', 'x');
   assert.equal(hlog.length, 1);
+  guest.close();
+  host.close();
 });
 
 test('peer-unavailable before connecting emits not-found exactly once', () => {
@@ -193,3 +197,89 @@ test('peer-unavailable before connecting emits not-found exactly once', () => {
     assert.deepEqual(log, [['error', 'not-found']]);
   } finally { mock.timers.reset(); }
 });
+
+const PING = '{"type":"ping"}';
+const withClock = (fn) => {
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+  try { fn(); } finally { mock.timers.reset(); }
+};
+function openHost() {
+  const { FakePeer, instances } = makeFakePeer();
+  const link = createLink({ Peer: FakePeer, role: 'host', code: 'KX7P', pingMs: 2000, deadMs: 6000 });
+  const log = collect(link, 'connected', 'disconnected', 'message');
+  const conn = new FakeConn();
+  instances[0].fire('connection', conn);
+  conn.doOpen();
+  return { link, log, conn, peer: instances[0] };
+}
+
+test('open connection sends a ping every pingMs', () => withClock(() => {
+  const { link, conn } = openHost();
+  assert.deepEqual(conn.sent, []);
+  mock.timers.tick(2000);
+  assert.deepEqual(conn.sent, [PING]);
+  mock.timers.tick(2000);
+  assert.deepEqual(conn.sent, [PING, PING]);
+  link.close();
+}));
+
+test('silence for deadMs closes the conn and emits one disconnected', () => withClock(() => {
+  const { link, log, conn } = openHost();
+  mock.timers.tick(6000);
+  assert.equal(log.filter((l) => l[0] === 'disconnected').length, 0);
+  mock.timers.tick(1);
+  assert.equal(conn.closed, true);
+  mock.timers.tick(20000);
+  assert.deepEqual(log.map((l) => l[0]), ['connected', 'disconnected']);
+  link.close();
+}));
+
+test('regular data keeps the connection alive', () => withClock(() => {
+  const { link, log, conn } = openHost();
+  for (let i = 0; i < 20; i++) {
+    mock.timers.tick(2000);
+    conn.fire('data', i % 2 ? PING : '{"type":"rematch"}');
+  }
+  assert.equal(conn.closed, false);
+  assert.equal(log.filter((l) => l[0] === 'disconnected').length, 0);
+  link.close();
+}));
+
+test('pings are consumed, not surfaced as messages', () => withClock(() => {
+  const { link, log, conn } = openHost();
+  conn.fire('data', PING);
+  conn.fire('data', '{"type":"rematch"}');
+  assert.deepEqual(log.filter((l) => l[0] === 'message'), [['message', { type: 'rematch' }]]);
+  link.close();
+}));
+
+test('host replaces a stale open conn with a newcomer', () => withClock(() => {
+  const { link, log, conn, peer } = openHost();
+  // Stale but not yet swept by the heartbeat (the conn still reports open).
+  mock.timers.setTime(6500);
+  const b = new FakeConn();
+  peer.fire('connection', b);
+  assert.equal(b.closed, false);
+  assert.equal(conn.closed, true);
+  b.doOpen();
+  b.fire('data', '{"type":"rematch"}');
+  conn.fire('data', '{"type":"hello","v":1}'); // old conn ignored
+  assert.deepEqual(log.map((l) => l[0]), ['connected', 'disconnected', 'connected', 'message']);
+  link.send({ type: 'rematch' });
+  assert.deepEqual(b.sent, ['{"type":"rematch"}']);
+  link.close();
+}));
+
+test('guest declares a silent conn dead and starts retrying', () => withClock(() => {
+  const { FakePeer, instances } = makeFakePeer();
+  const link = createLink({ Peer: FakePeer, role: 'guest', code: 'KX7P' });
+  const log = collect(link, 'connected', 'disconnected');
+  const p = instances[0];
+  p.fire('open', 'rnd');
+  p.conns[0].doOpen();
+  mock.timers.tick(8000);
+  assert.deepEqual(log.map((l) => l[0]), ['connected', 'disconnected']);
+  mock.timers.tick(3000);
+  assert.equal(p.conns.length, 2);
+  link.close();
+}));

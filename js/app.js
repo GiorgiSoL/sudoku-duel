@@ -51,6 +51,7 @@ const s = {
   startedAt: 0,
   endAt: 0,
   result: null,
+  lastResult: null, // host: survives Rematch until the next start, for a late-returning guest
   oppGivens: null, // inferred from the opponent's first progress
   oppMask: null,
   oppFilled: 0,
@@ -95,7 +96,7 @@ function goHome(note = '', target = 'home-note') {
   if (s.link) s.link.close();
   Object.assign(s, {
     role: null, link: null, code: null, connected: false, friendLeft: false,
-    editor: null, result: null, puzzle: null,
+    editor: null, result: null, lastResult: null, puzzle: null,
   });
   setBanner(false);
   $('home-note').textContent = '';
@@ -176,6 +177,13 @@ function onConnected() {
   s.friendLeft = false;
   setDot();
   if (s.phase === 'lobby') {
+    if (isHost() && s.lastResult) {
+      // A guest returning after we ended the match (e.g. forfeit, then Rematch)
+      // may still be in the old game: carry it game → result → lobby. A guest
+      // that already saw these drops them via its phase rules.
+      send({ type: 'result', result: s.lastResult });
+      send({ type: 'rematch' });
+    }
     if (isHost()) send({ type: 'settings', settings: s.settings });
     renderLobbyScreen();
   } else if (s.phase === 'countdown' || s.phase === 'game') {
@@ -338,7 +346,7 @@ function startMatch() {
 
 function beginCountdown() {
   Object.assign(s, {
-    result: null, editor: null, oppGivens: null, oppMask: null, oppFilled: 0,
+    result: null, lastResult: null, editor: null, oppGivens: null, oppMask: null, oppFilled: 0,
     finishedMs: null, timedOut: false,
   });
   if (!isHost()) s.guestCorrect = 0;
@@ -466,6 +474,7 @@ function sendProgressNow() {
 
 function endMatch(result) {
   s.result = result;
+  s.lastResult = result;
   stopMatchTimers();
   setBanner(false);
   if (s.editor) s.editor.locked = true;

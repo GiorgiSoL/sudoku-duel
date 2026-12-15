@@ -14,6 +14,7 @@ export function friendlyError(err) {
 export function createLink({
   Peer, role, code,
   joinTimeoutMs = 10000, retryMs = 3000, retryWindowMs = 20000,
+  pingMs = 2000, deadMs = 6000,
 }) {
   const handlers = {};
   const emit = (event, ...args) => {
@@ -31,6 +32,9 @@ export function createLink({
   let joinTimer = null;
   let retryTimer = null;
   let retryStopTimer = null;
+  let pingTimer = null;
+  let lastHeard = 0; // Date.now() of the last data on the current conn
+  const ended = new WeakSet(); // conns already reported as disconnected
 
   function stopRetry() {
     retrying = false;
@@ -39,11 +43,51 @@ export function createLink({
     retryTimer = retryStopTimer = null;
   }
 
+  function stopPing() {
+    clearTimeout(pingTimer);
+    pingTimer = null;
+  }
+
+  const isStale = () => Date.now() - lastHeard > deadMs;
+
+  // Report a lost conn once, then (guest) start retrying.
+  function drop(c) {
+    if (ended.has(c)) return;
+    ended.add(c);
+    stopPing();
+    emit('disconnected');
+    if (!isHost && everConnected) startRetry();
+  }
+
+  // Heartbeat: ping every pingMs while open; silence for deadMs means the
+  // conn is dead. Wakes at the next ping or the dead deadline, whichever is first.
+  function schedulePing(c, nextPingAt) {
+    stopPing();
+    const wakeAt = Math.min(nextPingAt, lastHeard + deadMs + 1);
+    pingTimer = setTimeout(() => {
+      pingTimer = null;
+      if (conn !== c || closed || ended.has(c)) return;
+      if (isStale()) {
+        drop(c);
+        c.close();
+        return;
+      }
+      let next = nextPingAt;
+      if (Date.now() >= next) {
+        if (c.open) c.send(JSON.stringify({ type: 'ping' }));
+        next += pingMs;
+      }
+      schedulePing(c, next);
+    }, Math.max(0, wakeAt - Date.now()));
+  }
+
   function attach(c) {
     conn = c;
     const live = () => conn === c && !closed;
     const onOpen = () => {
       if (!live()) return;
+      lastHeard = Date.now();
+      schedulePing(c, lastHeard + pingMs);
       clearTimeout(joinTimer);
       joinTimer = null;
       stopRetry();
@@ -55,14 +99,12 @@ export function createLink({
     c.on('open', onOpen);
     c.on('data', (data) => {
       if (!live()) return;
+      lastHeard = Date.now();
       const msg = parseMessage(data);
-      if (msg) emit('message', msg);
+      if (msg && msg.type !== 'ping') emit('message', msg);
     });
     c.on('close', () => {
-      if (!live()) return;
-      const wasOpen = everConnected;
-      emit('disconnected');
-      if (!isHost && wasOpen) startRetry();
+      if (live()) drop(c);
     });
     c.on('error', (err) => {
       if (live()) emit('error', friendlyError(err));
@@ -116,8 +158,14 @@ export function createLink({
   peer.on('connection', (c) => {
     if (closed || !isHost) return;
     if (conn && conn.open) {
-      c.close();
-      return;
+      if (!isStale()) {
+        c.close();
+        return;
+      }
+      // The old conn went silent but hasn't been swept yet: replace it.
+      const old = conn;
+      drop(old);
+      old.close();
     }
     attach(c);
   });
@@ -150,6 +198,7 @@ export function createLink({
       closed = true;
       clearTimeout(joinTimer);
       stopRetry();
+      stopPing();
       peer.destroy();
     },
   };

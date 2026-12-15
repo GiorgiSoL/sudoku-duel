@@ -160,7 +160,7 @@ export function renderLobby(el, settings, role) {
 
 function reasonText(result, role) {
   if (result.reason === 'solved') return `Solved in ${formatTime((result.elapsedMs || 0) / 1000)}`;
-  if (result.reason === 'forfeit') return 'Friend disconnected';
+  if (result.reason === 'forfeit') return result.winner === role ? 'Friend disconnected' : 'You disconnected';
   const mine = role === 'host' ? result.hostCorrect : result.guestCorrect;
   const theirs = role === 'host' ? result.guestCorrect : result.hostCorrect;
   return `Time's up — ${mine} vs ${theirs} correct`;
