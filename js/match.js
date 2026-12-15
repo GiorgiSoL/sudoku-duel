@@ -5,7 +5,7 @@ export const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const DIFFICULTIES = ['easy', 'medium', 'hard'];
 const MODES = ['same', 'different'];
 
-export const DEFAULT_SETTINGS = { minutes: 5, mode: 'same', hostDifficulty: 'medium', guestDifficulty: 'medium' };
+export const DEFAULT_SETTINGS = { minutes: 5, mode: 'same', hostDifficulty: 'medium', guestDifficulty: 'medium', showMistakes: true };
 
 export function makeCode(rng = Math.random) {
   let code = '';
@@ -40,6 +40,7 @@ export function sanitizeSettings(s) {
     mode: MODES.includes(src.mode) ? src.mode : DEFAULT_SETTINGS.mode,
     hostDifficulty: diff(src.hostDifficulty, DEFAULT_SETTINGS.hostDifficulty),
     guestDifficulty: diff(src.guestDifficulty, DEFAULT_SETTINGS.guestDifficulty),
+    showMistakes: typeof src.showMistakes === 'boolean' ? src.showMistakes : DEFAULT_SETTINGS.showMistakes,
   };
 }
 

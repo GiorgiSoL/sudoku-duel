@@ -96,3 +96,12 @@ test('decideTimeout', () => {
   assert.equal(decideTimeout(50, 70).winner, 'guest');
   assert.equal(decideTimeout(70, 70).winner, 'draw');
 });
+
+test('sanitizeSettings showMistakes defaults to true', () => {
+  assert.equal(DEFAULT_SETTINGS.showMistakes, true);
+  assert.equal(sanitizeSettings({}).showMistakes, true);
+  assert.equal(sanitizeSettings({ showMistakes: false }).showMistakes, false);
+  assert.equal(sanitizeSettings({ showMistakes: 'no' }).showMistakes, true);
+  const m = parseMessage({ type: 'settings', settings: { minutes: 5 } });
+  assert.equal(m.settings.showMistakes, true);
+});

@@ -49,3 +49,12 @@ export function filledMask(board) {
 export function countFilled(board) {
   return board.reduce((n, v) => n + (v !== 0 ? 1 : 0), 0);
 }
+
+/** Player-entered digits that differ from the solution (givens never count). */
+export function findMistakes(board, givens, solution) {
+  const out = new Set();
+  for (let i = 0; i < 81; i++) {
+    if (givens[i] === 0 && board[i] !== 0 && board[i] !== solution[i]) out.add(i);
+  }
+  return out;
+}

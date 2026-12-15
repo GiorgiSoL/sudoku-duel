@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeRng, makePuzzle } from '../js/sudoku.js';
-import { peers, findConflicts, isSolved, countCorrect, filledMask, countFilled } from '../js/board.js';
+import { peers, findConflicts, findMistakes, isSolved, countCorrect, filledMask, countFilled } from '../js/board.js';
 
 const solution = makePuzzle('easy', makeRng(1)).solution;
 const empty = () => new Array(81).fill(0);
@@ -57,4 +57,21 @@ test('filledMask and countFilled', () => {
   assert.equal(m[0], '1'); assert.equal(m[40], '1'); assert.equal(m[80], '1'); assert.equal(m[1], '0');
   assert.equal(countFilled(b), 3);
   assert.equal(countFilled(b), [...m].filter((c) => c === '1').length);
+});
+
+test('findMistakes marks only wrong player entries', () => {
+  const { givens, solution } = makePuzzle('easy', makeRng(3));
+  const empties = givens.map((g, i) => (g === 0 ? i : -1)).filter((i) => i >= 0);
+  const [wrong, right, blank] = empties;
+  const givenIdx = givens.findIndex((g) => g !== 0);
+  const board = givens.slice();
+  board[wrong] = (solution[wrong] % 9) + 1; // always differs from the answer
+  board[right] = solution[right];
+  const odd = givens.slice();
+  odd[givenIdx] = (solution[givenIdx] % 9) + 1; // a given that differs is still never marked
+  const boardWithOddGiven = board.slice();
+  boardWithOddGiven[givenIdx] = odd[givenIdx];
+  assert.deepEqual([...findMistakes(board, givens, solution)], [wrong]);
+  assert.ok(!findMistakes(board, givens, solution).has(blank));
+  assert.ok(!findMistakes(boardWithOddGiven, odd, solution).has(givenIdx));
 });
