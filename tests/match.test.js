@@ -73,6 +73,15 @@ test('parseMessage other types', () => {
   assert.equal(parseMessage({ type: 'result' }), null);
 });
 
+test('parseMessage result optional fields', () => {
+  const res = (o) => ({ type: 'result', result: { winner: 'host', reason: 'time', ...o } });
+  assert.ok(parseMessage(res({ hostCorrect: 0, guestCorrect: 81, elapsedMs: 0 })));
+  for (const bad of [{ hostCorrect: 'abc' }, { guestCorrect: 82 }, { hostCorrect: -1 }, { guestCorrect: 1.5 },
+    { elapsedMs: -1 }, { elapsedMs: 'x' }, { elapsedMs: NaN }, { hostCorrect: null }]) {
+    assert.equal(parseMessage(res(bad)), null);
+  }
+});
+
 test('decideFinish', () => {
   const r = decideFinish(null, 'guest', 61000);
   assert.deepEqual(r, { winner: 'guest', reason: 'solved', elapsedMs: 61000 });

@@ -56,7 +56,10 @@ const isGrid = (g, lo) => Array.isArray(g) && g.length === 81 && g.every((v) => 
 function validResult(r) {
   return isObj(r)
     && ['host', 'guest', 'draw'].includes(r.winner)
-    && ['solved', 'time', 'forfeit'].includes(r.reason);
+    && ['solved', 'time', 'forfeit'].includes(r.reason)
+    && (r.elapsedMs === undefined || isNum(r.elapsedMs))
+    && (r.hostCorrect === undefined || isIntIn(r.hostCorrect, 0, 81))
+    && (r.guestCorrect === undefined || isIntIn(r.guestCorrect, 0, 81));
 }
 
 export function parseMessage(raw) {
