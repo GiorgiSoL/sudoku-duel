@@ -1,0 +1,160 @@
+import { test, mock } from 'node:test';
+import assert from 'node:assert/strict';
+import { createLink } from '../js/net.js';
+
+class Emitter {
+  constructor() { this.h = {}; }
+  on(e, f) { (this.h[e] ||= []).push(f); }
+  fire(e, ...a) { (this.h[e] || []).forEach((f) => f(...a)); }
+}
+class FakeConn extends Emitter {
+  constructor() { super(); this.open = false; this.sent = []; this.closed = false; }
+  send(d) { this.sent.push(d); }
+  close() { this.closed = true; this.open = false; this.fire('close'); }
+  doOpen() { this.open = true; this.fire('open'); }
+}
+function makeFakePeer() {
+  const instances = [];
+  class FakePeer extends Emitter {
+    constructor(id) {
+      super(); this.id = id; this.conns = []; this.destroyed = false;
+      this.disconnected = false; this.reconnects = 0;
+      instances.push(this);
+    }
+    connect(remote, opts) {
+      const c = new FakeConn(); c.remote = remote; c.opts = opts; this.conns.push(c); return c;
+    }
+    reconnect() { this.reconnects++; }
+    destroy() { this.destroyed = true; }
+  }
+  return { FakePeer, instances };
+}
+const collect = (link, ...events) => {
+  const log = [];
+  for (const e of events) link.on(e, (...a) => log.push([e, ...a]));
+  return log;
+};
+
+test('host builds Peer with the match id and emits open', () => {
+  const { FakePeer, instances } = makeFakePeer();
+  const link = createLink({ Peer: FakePeer, role: 'host', code: 'KX7P' });
+  assert.equal(instances[0].id, 'sudokuduel-kx7p');
+  const log = collect(link, 'open');
+  instances[0].fire('open', 'sudokuduel-kx7p');
+  assert.deepEqual(log, [['open']]);
+});
+
+test('PeerJS errors map to friendly codes', () => {
+  const { FakePeer, instances } = makeFakePeer();
+  const link = createLink({ Peer: FakePeer, role: 'host', code: 'KX7P' });
+  const log = collect(link, 'error');
+  for (const type of ['unavailable-id', 'peer-unavailable', 'network', 'server-error',
+    'socket-error', 'webrtc', 'browser-incompatible', 'weird']) instances[0].fire('error', { type });
+  assert.deepEqual(log.map((l) => l[1]), ['code-taken', 'not-found', 'network', 'network',
+    'network', 'network', 'unsupported', 'network']);
+});
+
+test('guest join timeout emits not-found; success cancels it', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const { FakePeer, instances } = makeFakePeer();
+    const link = createLink({ Peer: FakePeer, role: 'guest', code: 'KX7P', joinTimeoutMs: 50 });
+    const log = collect(link, 'error', 'open', 'connected');
+    instances[0].fire('open', 'rnd');
+    assert.equal(instances[0].conns[0].remote, 'sudokuduel-kx7p');
+    assert.deepEqual(instances[0].conns[0].opts, { reliable: true });
+    mock.timers.tick(50);
+    assert.deepEqual(log, [['error', 'not-found']]);
+
+    const b = makeFakePeer();
+    const l2 = createLink({ Peer: b.FakePeer, role: 'guest', code: 'KX7P', joinTimeoutMs: 50 });
+    const log2 = collect(l2, 'error', 'open', 'connected');
+    b.instances[0].fire('open', 'rnd');
+    b.instances[0].conns[0].doOpen();
+    mock.timers.tick(100);
+    assert.deepEqual(log2, [['open'], ['connected']]);
+  } finally { mock.timers.reset(); }
+});
+
+test('incoming data is parsed; garbage dropped; send writes JSON', () => {
+  const { FakePeer, instances } = makeFakePeer();
+  const link = createLink({ Peer: FakePeer, role: 'host', code: 'KX7P' });
+  const log = collect(link, 'message', 'connected');
+  const conn = new FakeConn();
+  instances[0].fire('connection', conn);
+  link.send({ type: 'hello', v: 1 }); // not open yet: no-op
+  assert.deepEqual(conn.sent, []);
+  conn.doOpen();
+  conn.fire('data', '{"type":"rematch"}');
+  conn.fire('data', 'garbage');
+  assert.deepEqual(log, [['connected'], ['message', { type: 'rematch' }]]);
+  link.send({ type: 'hello', v: 1 });
+  assert.deepEqual(conn.sent, ['{"type":"hello","v":1}']);
+});
+
+test('host closes a second connection while one is open, accepts one after close', () => {
+  const { FakePeer, instances } = makeFakePeer();
+  const link = createLink({ Peer: FakePeer, role: 'host', code: 'KX7P' });
+  const log = collect(link, 'connected', 'disconnected', 'message');
+  const a = new FakeConn(); instances[0].fire('connection', a); a.doOpen();
+  const b = new FakeConn(); instances[0].fire('connection', b);
+  assert.equal(b.closed, true);
+  assert.equal(a.closed, false);
+  b.fire('data', '{"type":"rematch"}'); // stale conn ignored
+  a.close();
+  const c = new FakeConn(); instances[0].fire('connection', c); c.doOpen();
+  assert.deepEqual(log.map((l) => l[0]), ['connected', 'disconnected', 'connected']);
+  link.send({ type: 'hello', v: 1 });
+  assert.equal(c.sent.length, 1);
+  assert.equal(a.sent.length, 0);
+});
+
+test('guest retries every retryMs for retryWindowMs, swallows peer-unavailable, then stops', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const { FakePeer, instances } = makeFakePeer();
+    const link = createLink({ Peer: FakePeer, role: 'guest', code: 'KX7P' });
+    const log = collect(link, 'error', 'disconnected', 'connected');
+    const p = instances[0];
+    p.fire('open', 'rnd');
+    p.conns[0].doOpen();
+    p.conns[0].close();
+    assert.equal(log.at(-1)[0], 'disconnected');
+    mock.timers.tick(3000);
+    assert.equal(p.conns.length, 2);
+    p.fire('error', { type: 'peer-unavailable' });
+    mock.timers.tick(3000);
+    assert.equal(p.conns.length, 3);
+    assert.equal(log.filter((l) => l[0] === 'error').length, 0);
+    p.conns[2].doOpen();
+    assert.equal(log.at(-1)[0], 'connected');
+    mock.timers.tick(30000);
+    assert.equal(p.conns.length, 3); // retry stopped on success
+
+    // window expiry
+    p.conns[2].close();
+    mock.timers.tick(20000);
+    const n = p.conns.length;
+    mock.timers.tick(30000);
+    assert.equal(p.conns.length, n);
+    assert.equal(log.filter((l) => l[0] === 'error').length, 0);
+  } finally { mock.timers.reset(); }
+});
+
+test('signaling loss reconnects; close() destroys peer and cancels timers', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const { FakePeer, instances } = makeFakePeer();
+    const link = createLink({ Peer: FakePeer, role: 'guest', code: 'KX7P' });
+    const p = instances[0];
+    p.fire('open', 'rnd');
+    p.conns[0].doOpen();
+    p.fire('disconnected');
+    assert.equal(p.reconnects, 1);
+    p.conns[0].close();
+    link.close();
+    assert.equal(p.destroyed, true);
+    mock.timers.tick(60000);
+    assert.equal(p.conns.length, 1);
+  } finally { mock.timers.reset(); }
+});
