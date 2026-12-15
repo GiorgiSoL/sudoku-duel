@@ -70,6 +70,15 @@ export function createLink({
     if (c.open) onOpen();
   }
 
+  // Drop a not-yet-open conn without letting its close event reach the app.
+  function abandonPending() {
+    if (conn && !conn.open) {
+      const c = conn;
+      conn = null;
+      c.close();
+    }
+  }
+
   function startRetry() {
     if (retrying) return;
     retrying = true;
@@ -77,15 +86,22 @@ export function createLink({
     const tick = () => {
       if (!retrying || closed) return;
       if (peer.disconnected && !peer.destroyed) peer.reconnect();
-      if (conn && !conn.open) conn.close();
+      abandonPending();
       attach(peer.connect(remoteId, { reliable: true }));
       retryTimer = setTimeout(tick, retryMs);
     };
     retryTimer = setTimeout(tick, retryMs);
   }
 
+  let registered = false;
   peer.on('open', () => {
     if (closed) return;
+    // PeerJS re-emits 'open' after peer.reconnect(); only the first one is a registration.
+    if (registered) {
+      if (!isHost && !retrying && (!conn || !conn.open)) attach(peer.connect(remoteId, { reliable: true }));
+      return;
+    }
+    registered = true;
     if (isHost) {
       emit('open');
     } else {
@@ -110,6 +126,12 @@ export function createLink({
     if (closed) return;
     // While retrying after a drop, "peer not found" just means keep trying.
     if (!isHost && retrying && err && err.type === 'peer-unavailable') return;
+    if (!isHost && !everConnected) {
+      // Join phase failed: report once, cancel the timeout, drop the pending conn.
+      clearTimeout(joinTimer);
+      joinTimer = null;
+      abandonPending();
+    }
     emit('error', friendlyError(err));
   });
 

@@ -158,3 +158,38 @@ test('signaling loss reconnects; close() destroys peer and cancels timers', () =
     assert.equal(p.conns.length, 1);
   } finally { mock.timers.reset(); }
 });
+
+test('repeated peer open (after reconnect) does not disturb a live connection', () => {
+  const g = makeFakePeer();
+  const guest = createLink({ Peer: g.FakePeer, role: 'guest', code: 'KX7P' });
+  const glog = collect(guest, 'open', 'connected', 'disconnected', 'error');
+  const gp = g.instances[0];
+  gp.fire('open', 'rnd');
+  gp.conns[0].doOpen();
+  gp.fire('open', 'rnd');
+  assert.equal(gp.conns.length, 1);
+  assert.equal(gp.conns[0].closed, false);
+  assert.deepEqual(glog.map((l) => l[0]), ['open', 'connected']);
+  guest.send({ type: 'hello', v: 1 });
+  assert.equal(gp.conns[0].sent.length, 1);
+
+  const h = makeFakePeer();
+  const host = createLink({ Peer: h.FakePeer, role: 'host', code: 'KX7P' });
+  const hlog = collect(host, 'open');
+  h.instances[0].fire('open', 'x');
+  h.instances[0].fire('open', 'x');
+  assert.equal(hlog.length, 1);
+});
+
+test('peer-unavailable before connecting emits not-found exactly once', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const { FakePeer, instances } = makeFakePeer();
+    const link = createLink({ Peer: FakePeer, role: 'guest', code: 'KX7P', joinTimeoutMs: 50 });
+    const log = collect(link, 'error', 'disconnected');
+    instances[0].fire('open', 'rnd');
+    instances[0].fire('error', { type: 'peer-unavailable' });
+    mock.timers.tick(200);
+    assert.deepEqual(log, [['error', 'not-found']]);
+  } finally { mock.timers.reset(); }
+});
