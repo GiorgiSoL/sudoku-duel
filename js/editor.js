@@ -16,16 +16,19 @@ export function createEditor(givens) {
     changed: false,
 
     select(i) {
+      ed.changed = false;
       if (Number.isInteger(i) && i >= 0 && i < 81) ed.selected = i;
     },
 
     move(dRow, dCol) {
+      ed.changed = false;
       const row = Math.min(8, Math.max(0, Math.floor(ed.selected / 9) + dRow));
       const col = Math.min(8, Math.max(0, (ed.selected % 9) + dCol));
       ed.selected = row * 9 + col;
     },
 
     toggleNotes() {
+      ed.changed = false;
       ed.notesMode = !ed.notesMode;
     },
 

@@ -110,6 +110,16 @@ test('select ignores out-of-range indices', () => {
   assert.equal(ed.selected, 5);
 });
 
+test('select, move and toggleNotes reset changed', () => {
+  for (const act of [(e) => e.select(2), (e) => e.move(1, 0), (e) => e.toggleNotes()]) {
+    const ed = createEditor(givens());
+    ed.select(1); ed.input(5);
+    assert.equal(ed.changed, true);
+    act(ed);
+    assert.equal(ed.changed, false);
+  }
+});
+
 test('after locked = true, input, erase and undo change nothing', () => {
   const ed = createEditor(givens());
   ed.select(1); ed.input(5);
@@ -117,4 +127,9 @@ test('after locked = true, input, erase and undo change nothing', () => {
   ed.input(6); ed.erase(); ed.undo();
   assert.equal(ed.board[1], 5);
   assert.equal(ed.changed, false);
+  ed.toggleNotes(); ed.select(2); ed.input(3);
+  assert.equal(ed.notes[2].size, 0);
+  assert.equal(ed.board[2], 0);
+  ed.select(4); ed.move(1, 0);
+  assert.equal(ed.selected, 13);
 });
