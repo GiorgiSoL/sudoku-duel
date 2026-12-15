@@ -87,6 +87,8 @@ export function parseMessage(raw) {
         return validResult(m.result) ? m : null;
       case 'rematch':
         return m;
+      case 'forfeit':
+        return { type: 'forfeit' };
       case 'ping':
         return { type: 'ping' };
       case 'resume':

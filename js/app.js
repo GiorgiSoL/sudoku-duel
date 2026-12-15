@@ -20,6 +20,7 @@ const MAX_REGENERATE = 5;
 
 const ERRORS = {
   'not-found': 'No match found with that code.',
+  unreachable: "Couldn't reach the match. Make sure your friend has the page open, or try switching one of you to Wi-Fi.",
   network: "Couldn't connect — try switching one player to Wi-Fi.",
   unsupported: "This browser can't connect. Try Chrome or Safari.",
   'code-taken': "Couldn't create a match. Try again.",
@@ -28,8 +29,12 @@ const ERRORS = {
 // Which incoming message types each role accepts, and in which phases.
 // Progress is also accepted during the countdown: the opponent's countdown can
 // end a moment earlier, and its first progress defines the mini-map givens.
+// A hello mid-match means the guest reloaded: the old match is abandoned.
 const ACCEPT = {
-  host: { hello: ['lobby'], progress: ['countdown', 'game'], finished: ['game'] },
+  host: {
+    hello: ['lobby', 'countdown', 'game', 'result'], progress: ['countdown', 'game'],
+    finished: ['game'], forfeit: ['countdown', 'game'],
+  },
   guest: {
     settings: ['lobby'], start: ['lobby'], progress: ['countdown', 'game'],
     result: ['countdown', 'game'], resume: ['game'], rematch: ['result'],
@@ -59,7 +64,7 @@ const s = {
   finishedMs: null, // guest only: own solve time, resent after a reconnect
   timedOut: false, // guest only: own clock hit zero, waiting for result
 };
-const timers = { countdown: null, tick: null, progress: null, grace: null, copied: null };
+const timers = { countdown: null, tick: null, progress: null, grace: null, copied: null, lobbyDrop: null };
 let lastProgressAt = -Infinity;
 
 const send = (msg) => { if (s.link) s.link.send(msg); };
@@ -77,7 +82,10 @@ function stopTimers(...names) {
     timers[n] = null;
   }
 }
-const stopMatchTimers = () => stopTimers('countdown', 'tick', 'progress', 'grace');
+const stopMatchTimers = () => stopTimers('countdown', 'tick', 'progress', 'grace', 'lobbyDrop');
+const inMatch = () => s.phase === 'countdown' || s.phase === 'game';
+// Did this player's own forfeit end the match (they were the one away)?
+const lostByForfeit = () => !!s.result && s.result.reason === 'forfeit' && s.result.winner !== s.role;
 
 function setBanner(on) {
   $('banner').hidden = !on;
@@ -176,6 +184,7 @@ function onConnected() {
   s.connected = true;
   s.friendLeft = false;
   setDot();
+  stopTimers('lobbyDrop');
   if (s.phase === 'lobby') {
     if (isHost() && s.lastResult) {
       // A guest returning after we ended the match (e.g. forfeit, then Rematch)
@@ -196,6 +205,8 @@ function onConnected() {
     }
   } else if (s.phase === 'result' && isHost() && s.result) {
     send({ type: 'result', result: s.result }); // the guest may have missed it
+  } else if (s.phase === 'result' && lostByForfeit()) {
+    send({ type: 'forfeit' }); // guest: the host may still be waiting in the game
   }
 }
 
@@ -204,12 +215,16 @@ function onDisconnected() {
   setDot();
   switch (s.phase) {
     case 'lobby':
-      if (isHost()) {
-        s.friendLeft = true;
-        renderLobbyScreen();
-      } else {
-        goHome('Friend left');
+      // The host keeps waiting; the guest's link retries for GRACE_MS, and
+      // only then does the guest give up (e.g. a phone that switched apps).
+      if (isHost()) s.friendLeft = true;
+      else if (!timers.lobbyDrop) {
+        timers.lobbyDrop = setTimeout(() => {
+          timers.lobbyDrop = null;
+          if (s.phase === 'lobby' && !s.connected) goHome('Friend left');
+        }, GRACE_MS);
       }
+      renderLobbyScreen();
       break;
     case 'countdown':
     case 'game':
@@ -217,6 +232,9 @@ function onDisconnected() {
       if (!timers.grace) timers.grace = setTimeout(forfeitWin, GRACE_MS);
       break;
     case 'result':
+      // Away too long ourselves: keep the link retrying so a waiting host can
+      // still hear our forfeit and carry us to the next lobby.
+      if (lostByForfeit()) break;
       s.friendLeft = true;
       $('result-note').textContent = 'Friend left';
       if (!isHost()) {
@@ -232,12 +250,46 @@ function onDisconnected() {
 
 function forfeitWin() {
   timers.grace = null;
-  if (s.connected || (s.phase !== 'countdown' && s.phase !== 'game')) return;
+  if (checkAway()) return; // we were the one away: our own loss, not a win
+  if (s.connected || !inMatch()) return;
   if (!isHost() && s.link) {
     s.link.close(); // stops the guest's reconnect attempts
     s.link = null;
   }
   endMatch({ winner: s.role, reason: 'forfeit' });
+}
+
+// ---------- Away detection ----------
+// A page hidden for the whole grace period, or whose timers stopped that long
+// (a phone that switched apps, a sleeping laptop), has abandoned the match:
+// the friend may already have won by forfeit, so this side records its own
+// loss. The host broadcasts it; a guest tells the host with 'forfeit'.
+
+let hiddenAt = document.hidden ? Date.now() : null;
+let aliveAt = Date.now();
+
+function checkAway() {
+  const t = Date.now();
+  const frozen = t - aliveAt >= GRACE_MS;
+  aliveAt = t;
+  const hiddenLong = hiddenAt !== null && t - hiddenAt >= GRACE_MS;
+  if (!(frozen || hiddenLong) || !inMatch() || s.result) return false;
+  forfeitSelf();
+  return true;
+}
+
+function forfeitSelf() {
+  if (!isHost()) send({ type: 'forfeit' });
+  endMatch({ winner: isHost() ? 'guest' : 'host', reason: 'forfeit' });
+}
+
+function onVisibility() {
+  if (document.hidden) {
+    hiddenAt = Date.now();
+  } else {
+    checkAway();
+    hiddenAt = null;
+  }
 }
 
 // ---------- Messages ----------
@@ -247,7 +299,13 @@ function onMessage(m) {
   if (!phases || !phases.includes(s.phase)) return;
   switch (m.type) {
     case 'hello':
+      // A guest page reloaded mid-match: that guest abandoned the match. The
+      // fresh guest lands in the lobby; the host sees its forfeit win.
+      if (inMatch()) endMatch({ winner: 'host', reason: 'forfeit' });
       send({ type: 'settings', settings: s.settings });
+      break;
+    case 'forfeit':
+      endMatch({ winner: 'host', reason: 'forfeit' });
       break;
     case 'settings':
       s.settings = m.settings;
@@ -297,9 +355,13 @@ function renderLobbyScreen() {
   $('room-label').textContent = host ? 'Your match code' : 'Match code';
   $('room-code').textContent = s.code;
   $('copy-link').hidden = !host;
-  let status = 'Connected';
-  if (host) status = s.connected ? 'Friend connected' : s.friendLeft ? 'Friend left' : 'Waiting for your friend…';
+  let status = s.connected ? 'Connected' : 'Reconnecting…';
+  if (host) {
+    status = s.connected ? 'Friend connected'
+      : s.friendLeft ? 'Friend disconnected — waiting…' : 'Waiting for your friend…';
+  }
   $('lobby-status').textContent = status;
+  $('lobby-keep').hidden = !host || s.connected;
   ui.renderLobby($('settings'), s.settings, s.role);
   $('start').hidden = !host;
   $('start').disabled = !s.connected;
@@ -350,6 +412,7 @@ function beginCountdown() {
     finishedMs: null, timedOut: false,
   });
   if (!isHost()) s.guestCorrect = 0;
+  if (hiddenAt !== null) hiddenAt = Date.now(); // time away counts from the start
   $('game-status').textContent = '';
   $('result-note').textContent = '';
   $('opp-diff').hidden = s.settings.mode !== 'different';
@@ -385,6 +448,7 @@ function startGame() {
 }
 
 function tick() {
+  if (checkAway()) return;
   const left = s.endAt - now();
   ui.renderClock($('clock'), left);
   if (left > 0 || s.result || s.phase !== 'game') return;
@@ -569,6 +633,11 @@ bind();
 // Close the link on tab close so the friend sees the disconnect at once
 // rather than after WebRTC's own timeout.
 window.addEventListener('pagehide', () => { if (s.link) s.link.close(); });
+// The link is gone after pagehide, so a page restored from the back/forward
+// cache starts over.
+window.addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
+document.addEventListener('visibilitychange', onVisibility);
+setInterval(checkAway, 1000);
 const hashCode = normalizeCode(location.hash.slice(1));
 if (hashCode) {
   $('join-code').value = hashCode;

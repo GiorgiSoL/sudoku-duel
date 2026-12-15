@@ -128,6 +128,11 @@ const diffOptions = DIFFS.map((d) => [d, DIFF_LABEL[d]]);
 
 /** Host: editable controls. Guest: read-only summary, from the guest's point of view. */
 export function renderLobby(el, settings, role) {
+  // Unchanged settings: keep the DOM, so a half-typed custom value survives
+  // re-renders such as the friend connecting.
+  const key = role + JSON.stringify(settings);
+  if (el._renderedKey === key) return;
+  el._renderedKey = key;
   if (role !== 'host') {
     const rows = [['Timer', `${settings.minutes} min`],
       ['Puzzle', settings.mode === 'same' ? 'Same puzzle' : 'Different puzzles']];
@@ -159,7 +164,10 @@ export function renderLobby(el, settings, role) {
 }
 
 function reasonText(result, role) {
-  if (result.reason === 'solved') return `Solved in ${formatTime((result.elapsedMs || 0) / 1000)}`;
+  if (result.reason === 'solved') {
+    const who = result.winner === role ? 'Solved' : 'Friend solved';
+    return `${who} in ${formatTime((result.elapsedMs || 0) / 1000)}`;
+  }
   if (result.reason === 'forfeit') return result.winner === role ? 'Friend disconnected' : 'You disconnected';
   const mine = role === 'host' ? result.hostCorrect : result.guestCorrect;
   const theirs = role === 'host' ? result.guestCorrect : result.hostCorrect;

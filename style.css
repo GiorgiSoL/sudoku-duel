@@ -43,6 +43,7 @@
 html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0;
+  overscroll-behavior-y: contain; /* no accidental pull-to-refresh mid-game */
   background: var(--bg);
   color: var(--ink);
   font: 400 16px/1.5 "Hanken Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
